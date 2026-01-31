@@ -28,11 +28,17 @@ type
     procedure edtConsultarPaisChange(Sender: TObject);
     procedure btnConsultarClick(Sender: TObject);
     procedure btnTimeOutClick(Sender: TObject);
+    procedure FormDestroy(Sender: TObject);
+    procedure FormCreate(Sender: TObject);
   private
+    FFormAtivo: Boolean;
+
     procedure PreencherCampos(pPais: TPais);
     procedure ConsultarPais(const pTimeOut: Boolean);
-    procedure ControlarEstadoConsulta(const pEmExecucao: Boolean);
+    procedure ControlarEstadoConsulta(const pConsultaEmExecucao: Boolean);
     procedure LimparCampos;
+
+    function NomePaisValido: Boolean;
   end;
 
 var
@@ -60,70 +66,80 @@ procedure TfrmPrincipal.ConsultarPais(const pTimeOut: Boolean);
 var
   lNomePais: string;
 begin
+  if (not pTimeOut) and (not NomePaisValido()) then
+    begin
+      ShowMessage('Informe um nome válido.');
+      edtConsultarPais.Clear();
+      edtConsultarPais.SetFocus();
+      Exit();
+    end;
+
+  LimparCampos();
+
   lNomePais := edtConsultarPais.Text;
 
-  ControlarEstadoConsulta (True);
+  ControlarEstadoConsulta(True);
 
   TTask.Run(
-    procedure
-    var
-      lConsultaPais: TServicePais;
-      lPais: TPais;
-      lMensagemErro: string;
-    begin
-      lMensagemErro := '';
+  procedure
+  var
+    lConsultaPais: IServicePais;
+    lPais: TPais;
+    lMensagemErro: string;
+  begin
+    lMensagemErro := '';
 
-      lConsultaPais := TServicePais.Create;
-      try
-        try
-          lPais := lConsultaPais.ObterPorNome(lNomePais, pTimeOut);
+    lConsultaPais := TServicePais.Create;
+    try
+      lPais := lConsultaPais.ObterPorNome(lNomePais, pTimeOut);
 
-          TThread.Queue(nil,
-            procedure
-              begin
-                PreencherCampos(lPais);
-              end
-          );
+      TThread.Queue(nil,
+        procedure
+          begin
+            if not FFormAtivo then
+              Exit();
 
-        except
-          on E: EServicePaisTempoExcedido do
-            lMensagemErro := E.Message;
+            PreencherCampos(lPais);
 
-          on E: EServicePaisNaoEncontrado do
-            lMensagemErro := E.Message;
+            ControlarEstadoConsulta(False);
+          end
+      );
 
-          on E: EServicePaisRetornoInvalido do
-            lMensagemErro := 'Erro na API: ' + sLineBreak + E.Message;
+    except
+      on E: Exception do
+        lMensagemErro := E.Message;
+    end;
 
-          on E: Exception do
-            lMensagemErro := 'Erro inesperado: ' + sLineBreak + E.Message;
-        end;
+    if (lMensagemErro <> '') then
+      TThread.Queue(nil,
+        procedure
+          begin
+            if not FFormAtivo then
+              Exit();
 
-        if lMensagemErro <> '' then
-          TThread.Queue(nil,
-            procedure
-              begin
-                ShowMessage(lMensagemErro);
-              end
-          );
+            ShowMessage(lMensagemErro);
 
-      finally
-        lConsultaPais.Free;
-
-        TThread.Queue(nil,
-          procedure
-            begin
-              ControlarEstadoConsulta(False);
-            end
-        );
-      end;
-    end
+            ControlarEstadoConsulta(False);
+          end
+      );
+  end
   );
 end;
+
 
 procedure TfrmPrincipal.edtConsultarPaisChange(Sender: TObject);
 begin
   btnConsultar.Enabled := edtConsultarPais.Text <> '';
+end;
+
+procedure TfrmPrincipal.FormCreate(Sender: TObject);
+begin
+  FFormAtivo := True;
+end;
+
+procedure TfrmPrincipal.FormDestroy(Sender: TObject);
+begin
+  FFormAtivo := False;
 end;
 
 procedure TfrmPrincipal.PreencherCampos(pPais: TPais);
@@ -133,16 +149,21 @@ begin
   edtResultadoNome.Text := pPais.Nome;
   edtResultadoCapital.Text := pPais.Capital;
   edtResultadoRegiao.Text := pPais.Regiao;
-  edtResultadoPopulacao.Text := IntToStr(pPais.Populacao);
+  edtResultadoPopulacao.Text := FormatFloat('#,##0', pPais.Populacao);
   edtResultadoMoeda.Text := pPais.NomeMoeda + ' | ' + pPais.AbreviacaoMoeda + ' | ' + pPais.SimboloMoeda;
 end;
 
-procedure TfrmPrincipal.ControlarEstadoConsulta(const pEmExecucao: Boolean);
+function TfrmPrincipal.NomePaisValido: Boolean;
 begin
-  edtConsultarPais.Enabled := not pEmExecucao;
-  lblBuscando.Visible := pEmExecucao;
-  btnConsultar.Enabled := (not pEmExecucao) and (edtConsultarPais.Text <> '');
-  btnTimeOut.Enabled := not pEmExecucao;
+  Result := Trim(edtConsultarPais.Text) <> '';
+end;
+
+procedure TfrmPrincipal.ControlarEstadoConsulta(const pConsultaEmExecucao: Boolean);
+begin
+  edtConsultarPais.Enabled := not pConsultaEmExecucao;
+  lblBuscando.Visible := pConsultaEmExecucao;
+  btnConsultar.Enabled := (not pConsultaEmExecucao) and (edtConsultarPais.Text <> '');
+  btnTimeOut.Enabled := not pConsultaEmExecucao;
 end;
 
 procedure TfrmPrincipal.LimparCampos;

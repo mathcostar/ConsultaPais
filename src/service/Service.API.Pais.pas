@@ -6,7 +6,6 @@ uses
   System.SysUtils,
   System.JSON,
   System.Net.HttpClient,
-  System.Net.URLClient,
   System.NetEncoding,
   System.Net.HttpClientComponent,
   System.Generics.Collections,
@@ -15,22 +14,73 @@ uses
 type
   EServicePais = class(Exception);
 
-  EServicePaisTempoExcedido = class(EServicePais);
-  EServicePaisNaoEncontrado = class(EServicePais);
-  EServicePaisRetornoInvalido = class(EServicePais);
+  EServicePaisTempoExcedido = class(EServicePais)
+  public
+    constructor Create;
+  end;
 
-  TServicePais = class
+  EServicePaisNaoEncontrado = class(EServicePais)
+  public
+    constructor Create;
+  end;
+
+  EServicePaisRetornoInvalido = class(EServicePais)
+  public
+    constructor CreateComStatusCode(const pStatusCode: Integer; const pMensagemRetorno: string);
+    constructor CreateComMensagem(const pMensagem: string);
+    constructor CreateFormatoInvalido;
+  end;
+
+  IServicePais = interface
+    ['{3A975FD1-37C6-48FF-B12B-446B855C36B4}']
+    function ObterPorNome(const pNome: string; const pSimularTimeOut: Boolean): TPais;
+  end;
+
+  TServicePais = class(TInterfacedObject, IServicePais)
   private
     FHttpClient: TNetHTTPClient;
+
+    function ExecutarRequisicao(const pSimularTimeOut: Boolean; const pNomePais: string): IHTTPResponse;
+    function PaisPossuiMoeda(const pObjeto: TJSONObject; out pMoeda: TJSONObject): Boolean;
+    function PaisPossuiCapital(const pObjeto: TJSONObject; out pCapital: TJSONArray): Boolean;
   public
     constructor Create;
     destructor Destroy; override;
-
     function ObterPorNome(const pNome: string; const pSimularTimeOut: Boolean): TPais;
-    function ObterResposta(const pSimularTimeOut: Boolean; const pNomePais: string): IHTTPResponse;
   end;
 
 implementation
+
+{ EServicePaisTempoExcedido }
+
+constructor EServicePaisTempoExcedido.Create;
+begin
+  inherited Create('Tempo de resposta excedido, por favor tente novamente.');
+end;
+
+{ EServicePaisNaoEncontrado }
+
+constructor EServicePaisNaoEncontrado.Create;
+begin
+  inherited Create('País não encontrado');
+end;
+
+{ EServicePaisRetornoInvalido }
+
+constructor EServicePaisRetornoInvalido.CreateComStatusCode(const pStatusCode: Integer; const pMensagemRetorno: string);
+begin
+  inherited CreateFmt('Erro HTTP %d:%s%s', [pStatusCode, sLineBreak, pMensagemRetorno]);
+end;
+
+constructor EServicePaisRetornoInvalido.CreateComMensagem(const pMensagem: string);
+begin
+  inherited Create(pMensagem);
+end;
+
+constructor EServicePaisRetornoInvalido.CreateFormatoInvalido;
+begin
+  inherited Create('Resposta da API em formato inválido');
+end;
 
 { TServicePais }
 
@@ -51,8 +101,13 @@ end;
 function TServicePais.ObterPorNome(const pNome: string; const pSimularTimeOut: Boolean): TPais;
 const
   HTTP_OK = 200;
+  HTTP_NOT_FOUND = 404;
+
+  MENSAGEM_PAIS_SEM_MOEDA = 'País sem moeda.';
+  MENSAGEM_PAIS_SEM_CAPITAL = 'Capital não informado.';
 var
   lResposta: IHTTPResponse;
+  lJSONValue: TJSONValue;
   lJSONArray: TJSONArray;
   lObjeto: TJSONObject;
   lMoeda: TJSONObject;
@@ -62,57 +117,93 @@ begin
   Result := Default(TPais);
 
   try
-    lResposta := ObterResposta(pSimularTimeOut, pNome);
+    lResposta := ExecutarRequisicao(pSimularTimeOut, pNome);
+
+    if lResposta.StatusCode = HTTP_NOT_FOUND then
+      raise EServicePaisNaoEncontrado.Create();
 
     if lResposta.StatusCode <> HTTP_OK then
-      raise EServicePaisRetornoInvalido.CreateFmt('%d - %s',
-        [lResposta.StatusCode, lResposta.StatusText]);
+      raise EServicePaisRetornoInvalido.CreateComStatusCode(lResposta.StatusCode, lResposta.StatusText);
 
-    lJSONArray := TJSONObject.ParseJSONValue(lResposta.ContentAsString(TEncoding.UTF8)) as TJSONArray;
+    lJSONValue := TJSONObject.ParseJSONValue(lResposta.ContentAsString(TEncoding.UTF8));
     try
-      if not Assigned(lJSONArray) or (lJSONArray.Count = 0) then
-        raise EServicePaisNaoEncontrado.Create('País não encontrado');
+      if not (lJSONValue is TJSONArray) then
+        raise EServicePaisRetornoInvalido.CreateFormatoInvalido();
+
+      lJSONArray := lJSONValue as TJSONArray;
+
+      if lJSONArray.Count = 0 then
+        raise EServicePaisNaoEncontrado.Create();
 
       lObjeto := lJSONArray.Items[0] as TJSONObject;
 
       Result.Nome := lObjeto.GetValue<string>('name.official');
-
-      if lObjeto.TryGetValue<TJSONArray>('capital', lCapitalArray) and (lCapitalArray.Count > 0) then
-        Result.Capital := lCapitalArray.Items[0].Value;
-
       Result.Regiao := lObjeto.GetValue<string>('region');
       Result.Populacao := lObjeto.GetValue<Integer>('population');
 
-      lMoeda := lObjeto.GetValue<TJSONObject>('currencies');
+      if PaisPossuiCapital(lObjeto, lCapitalArray) then
+        Result.Capital := lCapitalArray.Items[0].Value
+      else
+        Result.Capital := MENSAGEM_PAIS_SEM_CAPITAL;
 
-      lJSONPair := lMoeda.Pairs[0];
+      if PaisPossuiMoeda(lObjeto, lMoeda) then
+        begin
+          lJSONPair := lMoeda.Pairs[0];
+          Result.AbreviacaoMoeda := lJSONPair.JsonString.Value;
 
-      Result.AbreviacaoMoeda := lJSONPair.JsonString.Value;
-      Result.NomeMoeda := lJSONPair.JsonValue.GetValue<string>('name');
-      Result.SimboloMoeda := lJSONPair.JsonValue.GetValue<string>('symbol');
+          if not lJSONPair.JsonValue.TryGetValue<string>('name', Result.NomeMoeda) then
+            Result.NomeMoeda := '';
+
+          if not lJSONPair.JsonValue.TryGetValue<string>('symbol', Result.SimboloMoeda) then
+            Result.SimboloMoeda := '';
+        end
+      else
+        begin
+          Result.NomeMoeda := MENSAGEM_PAIS_SEM_MOEDA;
+          Result.AbreviacaoMoeda := '';
+          Result.SimboloMoeda := '';
+        end;
 
     finally
-      lJSONArray.Free();
+      lJSONValue.Free();
     end;
+
   except
     on E: ENetHTTPClientException do
-      raise EServicePaisTempoExcedido.Create('Tempo de resposta excedido, por favor tente novamente.');
+      raise EServicePaisTempoExcedido.Create();
 
     on E: EServicePais do
       raise;
+
+    on E: EJSONException do
+      raise EServicePaisRetornoInvalido.CreateComMensagem('Erro ao processar resposta: ' + E.Message);
+
+    on E: Exception do
+      raise EServicePaisRetornoInvalido.CreateComMensagem('Erro inesperado: ' + E.Message);
   end;
 end;
 
-function TServicePais.ObterResposta(const pSimularTimeOut: Boolean; const pNomePais: string): IHTTPResponse;
+function TServicePais.ExecutarRequisicao(const pSimularTimeOut: Boolean; const pNomePais: string): IHTTPResponse;
 const
-  URL_PADRAO = 'https://restcountries.com/v3.1/name/';
-  URL_TIMEOUT = 'http://10.255.255.1';
+  URL_API = 'https://restcountries.com/v3.1/name/';
+  URL_TIMEOUT_TEST = 'http://10.255.255.1';
 begin
   if pSimularTimeOut then
-    Exit(FHttpClient.Get(URL_TIMEOUT));
+    Exit(FHttpClient.Get(URL_TIMEOUT_TEST));
 
-  Result := FHttpClient.Get(URL_PADRAO + TNetEncoding.URL.Encode(pNomePais));
+  Result := FHttpClient.Get(URL_API + TNetEncoding.URL.Encode(pNomePais));
 end;
 
+function TServicePais.PaisPossuiMoeda(const pObjeto: TJSONObject; out pMoeda: TJSONObject): Boolean;
+begin
+  Result := pObjeto.TryGetValue<TJSONObject>('currencies', pMoeda) and
+    Assigned(pMoeda) and (pMoeda.Count > 0);
+end;
+
+function TServicePais.PaisPossuiCapital(const pObjeto: TJSONObject; out pCapital: TJSONArray): Boolean;
+begin
+  Result := pObjeto.TryGetValue<TJSONArray>('capital', pCapital) and
+    Assigned(pCapital) and (pCapital.Count > 0);
+end;
 
 end.
