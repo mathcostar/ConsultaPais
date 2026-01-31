@@ -13,6 +13,12 @@ uses
   Model.Pais;
 
 type
+  EServicePais = class(Exception);
+
+  EServicePaisTempoExcedido = class(EServicePais);
+  EServicePaisNaoEncontrado = class(EServicePais);
+  EServicePaisRetornoInvalido = class(EServicePais);
+
   TServicePais = class
   private
     FHttpClient: TNetHTTPClient;
@@ -20,8 +26,8 @@ type
     constructor Create;
     destructor Destroy; override;
 
-    function ConsultarPorNome(const pNome: string; const pSimularTimeOut: Boolean): TPais;
-    function ObterResposta(const pTimeOut: Boolean; const pNomePais: string): IHTTPResponse;
+    function ObterPorNome(const pNome: string; const pSimularTimeOut: Boolean): TPais;
+    function ObterResposta(const pSimularTimeOut: Boolean; const pNomePais: string): IHTTPResponse;
   end;
 
 implementation
@@ -31,7 +37,6 @@ implementation
 constructor TServicePais.Create;
 begin
   FHttpClient := TNetHTTPClient.Create(nil);
-
   FHttpClient.ConnectionTimeout := 5000;
   FHttpClient.ResponseTimeout := 5000;
 end;
@@ -43,7 +48,9 @@ begin
   inherited;
 end;
 
-function TServicePais.ConsultarPorNome(const pNome: string; const pSimularTimeOut: Boolean): TPais;
+function TServicePais.ObterPorNome(const pNome: string; const pSimularTimeOut: Boolean): TPais;
+const
+  HTTP_OK = 200;
 var
   lResposta: IHTTPResponse;
   lJSONArray: TJSONArray;
@@ -57,54 +64,51 @@ begin
   try
     lResposta := ObterResposta(pSimularTimeOut, pNome);
 
-    if lResposta.StatusCode <> 200 then
-      raise Exception.CreateFmt('Erro na requisição:%s%d - %s',
-        [sLineBreak, lResposta.StatusCode, lResposta.StatusText]);
+    if lResposta.StatusCode <> HTTP_OK then
+      raise EServicePaisRetornoInvalido.CreateFmt('%d - %s',
+        [lResposta.StatusCode, lResposta.StatusText]);
 
     lJSONArray := TJSONObject.ParseJSONValue(lResposta.ContentAsString(TEncoding.UTF8)) as TJSONArray;
     try
-      if (lJSONArray = nil) or (lJSONArray.Count = 0) then
-        raise Exception.Create('País não encontrado');
+      if not Assigned(lJSONArray) or (lJSONArray.Count = 0) then
+        raise EServicePaisNaoEncontrado.Create('País não encontrado');
 
       lObjeto := lJSONArray.Items[0] as TJSONObject;
 
       Result.Nome := lObjeto.GetValue<string>('name.official');
 
-      if (lObjeto.TryGetValue<TJSONArray>('capital', lCapitalArray)) and (lCapitalArray.Count > 0) then
+      if lObjeto.TryGetValue<TJSONArray>('capital', lCapitalArray) and (lCapitalArray.Count > 0) then
         Result.Capital := lCapitalArray.Items[0].Value;
 
       Result.Regiao := lObjeto.GetValue<string>('region');
-
       Result.Populacao := lObjeto.GetValue<Integer>('population');
 
       lMoeda := lObjeto.GetValue<TJSONObject>('currencies');
 
-      if Assigned(lMoeda) and (lMoeda.Count > 0) then
-        begin
-          lJSONPair := lMoeda.Pairs[0];
+      lJSONPair := lMoeda.Pairs[0];
 
-          Result.AbreviacaoMoeda := lJSONPair.JsonString.Value;
-          Result.NomeMoeda := lJSONPair.JsonValue.GetValue<string>('name');
-          Result.SimboloMoeda := lJSONPair.JsonValue.GetValue<string>('symbol');
-        end;
+      Result.AbreviacaoMoeda := lJSONPair.JsonString.Value;
+      Result.NomeMoeda := lJSONPair.JsonValue.GetValue<string>('name');
+      Result.SimboloMoeda := lJSONPair.JsonValue.GetValue<string>('symbol');
 
     finally
       lJSONArray.Free();
     end;
   except
     on E: ENetHTTPClientException do
-      raise Exception.Create('Tempo de resposta excedido, por favor tente novamente.');
-    on E: Exception do
+      raise EServicePaisTempoExcedido.Create('Tempo de resposta excedido, por favor tente novamente.');
+
+    on E: EServicePais do
       raise;
   end;
 end;
 
-function TServicePais.ObterResposta(const pTimeOut: Boolean; const pNomePais: string): IHTTPResponse;
+function TServicePais.ObterResposta(const pSimularTimeOut: Boolean; const pNomePais: string): IHTTPResponse;
 const
   URL_PADRAO = 'https://restcountries.com/v3.1/name/';
   URL_TIMEOUT = 'http://10.255.255.1';
 begin
-  if pTimeOut then
+  if pSimularTimeOut then
     Exit(FHttpClient.Get(URL_TIMEOUT));
 
   Result := FHttpClient.Get(URL_PADRAO + TNetEncoding.URL.Encode(pNomePais));

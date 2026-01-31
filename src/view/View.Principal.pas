@@ -31,6 +31,7 @@ type
   private
     procedure PreencherCampos(pPais: TPais);
     procedure ConsultarPais(const pTimeOut: Boolean);
+    procedure ControlarEstadoConsulta(const pEmExecucao: Boolean);
     procedure LimparCampos;
   end;
 
@@ -46,7 +47,6 @@ uses
 {$R *.dfm}
 
 procedure TfrmPrincipal.btnConsultarClick(Sender: TObject);
-
 begin
   ConsultarPais(False);
 end;
@@ -59,21 +59,24 @@ end;
 procedure TfrmPrincipal.ConsultarPais(const pTimeOut: Boolean);
 var
   lNomePais: string;
-  lConsultaPais: TServicePais;
-  lPais: TPais;
-  lMensagemErro: string;
 begin
-  lblBuscando.Visible := True;
-
   lNomePais := edtConsultarPais.Text;
+
+  ControlarEstadoConsulta (True);
 
   TTask.Run(
     procedure
+    var
+      lConsultaPais: TServicePais;
+      lPais: TPais;
+      lMensagemErro: string;
     begin
-      lConsultaPais := TServicePais.Create();
+      lMensagemErro := '';
+
+      lConsultaPais := TServicePais.Create;
       try
         try
-          lPais := lConsultaPais.ConsultarPorNome(lNomePais, pTimeOut);
+          lPais := lConsultaPais.ObterPorNome(lNomePais, pTimeOut);
 
           TThread.Queue(nil,
             procedure
@@ -81,23 +84,38 @@ begin
                 PreencherCampos(lPais);
               end
           );
+
         except
+          on E: EServicePaisTempoExcedido do
+            lMensagemErro := E.Message;
+
+          on E: EServicePaisNaoEncontrado do
+            lMensagemErro := E.Message;
+
+          on E: EServicePaisRetornoInvalido do
+            lMensagemErro := 'Erro na API: ' + sLineBreak + E.Message;
+
           on E: Exception do
-            begin
-              lMensagemErro := E.Message;
-
-              TThread.Queue(nil,
-                procedure
-                  begin
-                    ShowMessage(lMensagemErro);
-                  end
-              );
-            end;
+            lMensagemErro := 'Erro inesperado: ' + sLineBreak + E.Message;
         end;
-      finally
-        lblBuscando.Visible := False;
 
-        lConsultaPais.Free();
+        if lMensagemErro <> '' then
+          TThread.Queue(nil,
+            procedure
+              begin
+                ShowMessage(lMensagemErro);
+              end
+          );
+
+      finally
+        lConsultaPais.Free;
+
+        TThread.Queue(nil,
+          procedure
+            begin
+              ControlarEstadoConsulta(False);
+            end
+        );
       end;
     end
   );
@@ -117,6 +135,14 @@ begin
   edtResultadoRegiao.Text := pPais.Regiao;
   edtResultadoPopulacao.Text := IntToStr(pPais.Populacao);
   edtResultadoMoeda.Text := pPais.NomeMoeda + ' | ' + pPais.AbreviacaoMoeda + ' | ' + pPais.SimboloMoeda;
+end;
+
+procedure TfrmPrincipal.ControlarEstadoConsulta(const pEmExecucao: Boolean);
+begin
+  edtConsultarPais.Enabled := not pEmExecucao;
+  lblBuscando.Visible := pEmExecucao;
+  btnConsultar.Enabled := (not pEmExecucao) and (edtConsultarPais.Text <> '');
+  btnTimeOut.Enabled := not pEmExecucao;
 end;
 
 procedure TfrmPrincipal.LimparCampos;
